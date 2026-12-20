@@ -2,146 +2,124 @@
 
 Modern, protocol-correct RouterOS Binary API SDK for Node.js and TypeScript.
 
-`@bozz/routeros` is a general-purpose RouterOS SDK. It is **not** coupled to BOZZ-CENTER, HotSpot vouchers, Redis, accounting, or any application-specific workflow.
+The package is deliberately application-agnostic. It contains no BOZZ-CENTER, tenant, voucher, Redis, accounting, or HotSpot business policy.
 
-The implementation is derived in part from the RouterOS core of `@sourceregistry/mikrotik-client` (Apache-2.0; exact upstream baseline documented in `NOTICE`) and is independently hardened against the current MikroTik RouterOS API specification. `@fibercom/routeros-api` is used as a comparative implementation reference. The current MikroTik and Node.js official documentation remain the normative sources.
+## Status
 
-## Current maturity
+The v0 core is feature-complete. RC2 passes the complete reproducible software gate and TANDA RouterOS 7.24.1 conformance plus a real two-hour ACTIVE/USERS listener soak. Stable `0.1.0` remains blocked on the documented 24-hour, CHR/reconnect/reboot, and physical LAB gates.
 
-The SDK core is **feature-complete for the planned v0 binary-API scope**, with CI covering protocol correctness, transport, TLS, concurrency, cancellation, stress, soak, packaging, and runtime observability.
+- RC2 SHA: `8a3cd500aa5013577ca1f8179c916dc7807cf392`
+- Node: `v24.19.0`
+- npm: `11.17.0`
+- normalized tarball SHA-256: `343ce993318cd44e383162a25fdb0a0e7cf40bb0c0aaf3304d57826995e896c5`
 
-It is **not yet production-certified**. Production certification still requires the opt-in conformance suite to pass against real RouterOS CHR and the target RouterOS stable environment (including TANDA RouterOS 7.24.1 for BOZZ-CENTER integration).
+No stable npm package has been published yet.
 
 ## Runtime
 
 - Node.js `>=24.19.0`
 - ESM
-- strict TypeScript
-- no runtime dependencies
+- strict TypeScript declarations
+- zero runtime dependencies
+- RouterOS 7.24.1 is the initial certified target; other RouterOS versions are not claimed as certified by v0.1.0
 
 ## Core capabilities
 
-- RouterOS binary word/sentence codec
-- incremental decoder safe across fragmented or coalesced TCP data
-- bounded decoder resource limits
-- TCP and API-SSL/TLS transports using native Node.js `net` / `tls`
-- TLS CA and server-identity verification
-- DNS SNI handling without sending IP literals as SNI
-- TCP keepalive and `TCP_NODELAY`
-- strict replies: `!re`, `!empty`, `!trap`, `!done`, `!fatal`
-- `!empty` remains non-terminal until matching `!done`
-- concurrent commands multiplexed by `.tag`
-- orphan/late replies reported without crashing the process
-- raw commands for future RouterOS compatibility
-- ordered RouterOS query-word builder
-- dynamic menu API overlay for ergonomic access to arbitrary RouterOS paths
-- `listen` as bounded `AsyncIterable`
-- `.dead=yes` exposed unchanged to consumers
-- strict `/cancel` lifecycle tracking target-tag and cancel-tag independently
-- caller `AbortSignal` cannot suppress remote cancel cleanup
-- hard cancellation timeout quarantines/closes ambiguous connections
-- write timeouts/disconnects classified as ambiguous when RouterOS may have applied the mutation
-- optional reconnect supervisor with exponential backoff and jitter
-- Node runtime/event-loop observability
+- incremental RouterOS word/sentence codec with resource limits;
+- native TCP and verified TLS/API-SSL transport;
+- login, raw `execute`, `print`, query words, and an open-ended dynamic path API;
+- strict `!re`, `!empty`, `!trap`, `!done`, and `!fatal` lifecycles;
+- concurrent `.tag` multiplexing;
+- bounded `listen` streams exposed as `AsyncIterable`;
+- raw reply strings preserved without boolean coercion;
+- correct dual-tag `/cancel` cleanup;
+- AbortSignal-safe cancellation and ambiguous-connection quarantine;
+- conservative ambiguous-write errors instead of unsafe automatic replay;
+- optional reconnect supervisor with backoff, jitter, and generation;
+- optional Node event-loop/runtime diagnostics.
 
-## Quick start
+## Basic use
 
 ```ts
 import { RouterOSClient, routerOSQuery } from '@bozz/routeros';
 
+const password = process.env.ROUTEROS_PASSWORD;
+if (!password) throw new Error('ROUTEROS_PASSWORD is required');
+
 const client = new RouterOSClient({
-  host: 'router.example.net',
-  username: 'api-user',
-  password: process.env.ROUTEROS_PASSWORD ?? '',
+  host: 'router.example.internal',
+  username: 'api-readonly',
+  password,
   kind: 'tls',
+  tls: {
+    ca: process.env.ROUTEROS_CA_PEM,
+    servername: 'router.example.internal',
+  },
 });
 
-await client.connect();
+try {
+  const resources = await client.print('/system/resource', {
+    attributes: { '.proplist': ['version', 'uptime', 'cpu-load'] },
+  });
 
-const resources = await client.print('/system/resource', {
-  attributes: { '.proplist': 'uptime,version,cpu-load' },
-});
+  const active = await client.print('/ip/hotspot/active', {
+    attributes: { '.proplist': ['.id', 'user', 'uptime'] },
+    queries: routerOSQuery().equals('user', 'alice').toWords(),
+  });
 
-const active = await client.print('/ip/hotspot/active', {
-  attributes: { '.proplist': '.id,user,uptime' },
-  queries: routerOSQuery().equals('user', 'alice').toWords(),
-});
-
-const stream = await client.listen('/interface', {
-  attributes: { '.proplist': '.id,name,running,disabled' },
-});
-
-for await (const reply of stream) {
-  console.log(reply);
-  // Stop through another condition/task when appropriate:
-  // await stream.cancel();
+  console.log({ resources, active });
+} finally {
+  await client.close();
 }
 ```
 
-The raw client deliberately does not encode business semantics. RouterOS menus added in future RouterOS releases can be addressed immediately through raw paths without waiting for a new SDK version.
+TLS certificate and hostname verification are enabled by Node defaults. The SDK never exposes an option that silently sets `rejectUnauthorized=false`.
 
-## Dynamic API
-
-The optional dynamic overlay builds RouterOS paths without maintaining a hard-coded menu tree:
+## Listen and cancel
 
 ```ts
-import { RouterOSClient, createRouterOSApi } from '@bozz/routeros';
-
-const client = new RouterOSClient({ host: '10.0.0.1', username: 'admin' });
-const api = createRouterOSApi(client);
-
-const identity = await api.system.identity.print();
-const users = await api.ip.hotspot.user.print({
-  attributes: { '.proplist': '.id,name,uptime,limit-uptime' },
+const stream = await client.listen('/interface', {
+  maxQueuedReplies: 1024,
+  overflowPolicy: 'error',
 });
+
+try {
+  for await (const reply of stream) {
+    if (reply.type === 're') console.log(reply.attributes);
+  }
+} finally {
+  await stream.cancel();
+}
 ```
 
-## Safety model for writes
+RouterOS uses one tag for the listener and another for `/cancel`. The SDK tracks both until terminal completion. If cleanup becomes unknowable, it closes the connection instead of pretending the listener stopped.
 
-Read commands may generally be retried after a known pre-dispatch failure. Mutations are different: if command bytes may have reached RouterOS but the terminal acknowledgement was lost, the SDK raises `RouterOSAmbiguousWriteError` instead of claiming a safe failure.
+## Write safety
 
-Applications should perform **read-after-write reconciliation** before deciding whether an ambiguous mutation can be retried.
+Unknown commands are conservatively classified as writes. When bytes may have reached RouterOS but the terminal acknowledgement is lost, the SDK throws `RouterOSAmbiguousWriteError`. Reconcile with a read before deciding whether a retry is safe.
 
-## Cancellation model
+## Dynamic paths
 
-MikroTik documents `/cancel` as a separate command with its own `.tag`; the command being cancelled is identified by the normal `=tag` argument. The SDK therefore tracks the two lifecycles independently and does not release the target listener until RouterOS finishes it.
+```ts
+import { createRouterOSApi } from '@bozz/routeros';
 
-If a caller abandons `stream.cancel(signal)`, the caller's wait can be cancelled but the RouterOS cleanup continues. If RouterOS does not complete the cancellation lifecycle before `cancelTimeoutMs`, the connection is closed because remote state is unknowable.
+const api = createRouterOSApi(client);
+const users = await api.ip.hotspot.user.print();
+const futureMenu = await api.path('some', 'future-menu').print();
+```
 
-## Conformance and stress
+## Documentation
 
-The CI suite includes:
+- [API reference](docs/API.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Protocol contract](docs/PROTOCOL-CONTRACT.md)
+- [Conformance](docs/CONFORMANCE.md)
+- [Support matrix](docs/SUPPORT.md)
+- [Migration from node-routeros](docs/MIGRATION.md)
+- [Release process](docs/RELEASE.md)
+- [Security policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
 
-- fragmented/coalesced binary frames
-- official query-word examples
-- `!empty -> !done`
-- `!trap` / `!fatal`
-- orphan/late replies
-- 256 concurrent out-of-order tagged commands
-- concurrent listeners and normal commands on one connection
-- TLS trust and hostname verification
-- stream overflow cleanup
-- caller-abort vs remote `/cancel` isolation
-- hard cancel timeout quarantine
-- 10,000 command lifecycles with zero tag leakage
-- 1,000 listen/cancel lifecycles with zero tag leakage
-- 20,000-event listen soak
-- reconnect supervisor tests
-- npm package assembly
+## License
 
-See [`docs/CONFORMANCE.md`](docs/CONFORMANCE.md) for real RouterOS validation.
-
-## Architecture boundary
-
-A consuming application may choose one or many connections. For example, BOZZ-CENTER will compose separate CONTROL, ACTIVE-LISTEN, and USER-LISTEN connections above this SDK for failure isolation. That topology is **not imposed by `@bozz/routeros`**.
-
-## Normative references
-
-- MikroTik RouterOS API: https://manual.mikrotik.com/docs/developer-guides/api/
-- Node.js `net`: https://nodejs.org/api/net.html
-- Node.js `tls`: https://nodejs.org/api/tls.html
-- Node.js `events`: https://nodejs.org/api/events.html
-
-## License and upstream attribution
-
-Apache-2.0. See `LICENSE` and `NOTICE`.
+Apache-2.0. Upstream attribution and the pinned adaptation baseline are recorded in [NOTICE](NOTICE).
