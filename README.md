@@ -6,8 +6,13 @@ The package is deliberately application-agnostic. It contains no BOZZ-CENTER, te
 
 ## Status
 
-The v0 core is feature-complete. RC2 passes the complete reproducible software gate and TANDA RouterOS 7.24.1 conformance plus a real two-hour ACTIVE/USERS listener soak. Stable `0.1.0` remains blocked on the documented 24-hour, CHR/reconnect/reboot, and physical LAB gates.
+The v0 core is feature-complete. RC3 carries two supervisor/transport fixes on top of RC2, which passed the complete reproducible software gate, TANDA RouterOS 7.24.1 conformance and a real two-hour ACTIVE/USERS listener soak. Stable `0.1.0` remains blocked on the documented 24-hour, CHR/reconnect/reboot, and physical LAB gates; gate D is recorded as incomplete in `certification/STATUS.md`.
 
+The SDK is used internally by the BOZZ-CENTER gateway against production
+RouterOS 7.24.1 devices. It is not published to npm and carries no stable
+API guarantee before `0.1.0`.
+
+- RC3 branch: `release/v0.1.0`
 - RC2 SHA: `8a3cd500aa5013577ca1f8179c916dc7807cf392`
 - Node: `v24.19.0`
 - npm: `11.17.0`
